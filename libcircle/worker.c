@@ -300,10 +300,81 @@ static void CIRCLE_finalize_local_state(CIRCLE_state_st* local_state)
  *                are copies on top of the queue
  * Take the maximum over the FINAL lines of all ranks for the job's peak.
  *
+ * rss and rss_hwm report the whole process, not just the queue: rss is what
+ * the rank is resident in now and rss_hwm the most it has ever been, both in
+ * bytes, read from /proc/self/status.  Compare them against qmax_alloc and
+ * sendbuf_max to see how much of a rank's memory libcircle actually accounts
+ * for.  Both read 0 where the kernel does not report them.
+ *
+ * heap and heap_mmap split that total by where it came from: heap is the
+ * bytes this rank has allocated and not yet freed, heap_mmap the bytes glibc
+ * took straight from mmap for large blocks.  An rss far above heap+heap_mmap
+ * is memory nothing in this process allocated -- the MPI library, the page
+ * cache behind a mapped file, or the kernel.  Both read 0 off glibc.
+ *
  * host= identifies the node this rank landed on (slurm places tasks freely,
  * so rank->node is not predictable); captured once in CIRCLE_work_loop.
  */
+/* glibc 2.33 added mallinfo2; the older mallinfo returns int fields that
+ * wrap past 2 GiB, which is exactly the range we care about, so we report
+ * zeros rather than wrong numbers where it is missing. */
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+#include <malloc.h>
+#define CIRCLE_HAVE_MALLINFO2 1
+#endif
+
 static char CIRCLE_instr_host[256] = "";
+
+/**
+ * Read this rank's resident set size and its high water mark, in bytes.
+ *
+ * Both come from /proc/self/status, so a platform that does not publish it
+ * simply reports zeros rather than failing the run.
+ */
+static void CIRCLE_instr_meminfo(uint64_t* rss, uint64_t* hwm)
+{
+    *rss = 0;
+    *hwm = 0;
+
+    FILE* fp = fopen("/proc/self/status", "r");
+    if(fp == NULL) {
+        return;
+    }
+
+    char line[256];
+    while(fgets(line, sizeof(line), fp) != NULL) {
+        unsigned long long kb;
+
+        if(sscanf(line, "VmRSS: %llu kB", &kb) == 1) {
+            *rss = (uint64_t) kb * 1024;
+        }
+        else if(sscanf(line, "VmHWM: %llu kB", &kb) == 1) {
+            *hwm = (uint64_t) kb * 1024;
+        }
+    }
+
+    fclose(fp);
+
+    return;
+}
+
+/**
+ * Read the bytes this rank has allocated and not yet freed, split into what
+ * came from the arena and what glibc took straight from mmap.
+ */
+static void CIRCLE_instr_heapinfo(uint64_t* heap, uint64_t* heap_mmap)
+{
+#ifdef CIRCLE_HAVE_MALLINFO2
+    struct mallinfo2 mi = mallinfo2();
+    *heap      = (uint64_t) mi.uordblks;
+    *heap_mmap = (uint64_t) mi.hblkhd;
+#else
+    *heap      = 0;
+    *heap_mmap = 0;
+#endif
+
+    return;
+}
 
 static void CIRCLE_instr_emit(CIRCLE_state_st* st, int final)
 {
@@ -322,6 +393,12 @@ static void CIRCLE_instr_emit(CIRCLE_state_st* st, int final)
     double   rate   = (dt > 0.0) ? (double) delta / dt : 0.0;
     double   cbfrac = (dt > 0.0) ? (st->instr_t_in_cb / dt) : 0.0;
 
+    uint64_t rss, rss_hwm;
+    CIRCLE_instr_meminfo(&rss, &rss_hwm);
+
+    uint64_t heap, heap_mmap;
+    CIRCLE_instr_heapinfo(&heap, &heap_mmap);
+
     char ts[32];
     time_t lt = time(NULL);
     strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", localtime(&lt));
@@ -333,7 +410,9 @@ static void CIRCLE_instr_emit(CIRCLE_state_st* st, int final)
             " shared_items=%" PRIu64 " shared_evt=%" PRIu64 " shared_max=%" PRIu64
             " recv_items=%" PRIu64 " recv_evt=%" PRIu64 " cbfrac=%.2f"
             " qmax_items=%" PRId32 " qmax_bytes=%" PRIu64
-            " qmax_alloc=%" PRIu64 " sendbuf_max=%" PRIu64 "\n",
+            " qmax_alloc=%" PRIu64 " sendbuf_max=%" PRIu64
+            " rss=%" PRIu64 " rss_hwm=%" PRIu64
+            " heap=%" PRIu64 " heap_mmap=%" PRIu64 "\n",
             ts, final ? " FINAL" : "", st->rank, CIRCLE_instr_host, qdepth,
             st->local_objects_processed, delta, rate,
             st->local_work_requested, st->local_no_work_received,
@@ -342,7 +421,8 @@ static void CIRCLE_instr_emit(CIRCLE_state_st* st, int final)
             CIRCLE_INPUT_ST.queue->max_count,
             (uint64_t) CIRCLE_INPUT_ST.queue->max_bytes,
             (uint64_t) CIRCLE_INPUT_ST.queue->max_alloc,
-            (uint64_t) st->instr_sendbuf_max);
+            (uint64_t) st->instr_sendbuf_max,
+            rss, rss_hwm, heap, heap_mmap);
     fflush(stdout);
 
     /* start a fresh interval; shared and recv counters stay cumulative */
