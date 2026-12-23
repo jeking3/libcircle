@@ -84,6 +84,8 @@ typedef struct CIRCLE_state_st {
     int send_capacity;      /* allocated length of arrays below */
     MPI_Request* send_reqs; /* request for each outstanding send */
     void** send_bufs;       /* buffer backing each outstanding send, may be NULL */
+    size_t* send_sizes;     /* bytes of the buffer backing each outstanding send */
+    size_t send_bytes;      /* bytes currently held by outstanding send buffers */
 
     /* tree used for collective operations */
     CIRCLE_tree_state_st tree;   /* parent and children of tree */
@@ -131,6 +133,7 @@ typedef struct CIRCLE_state_st {
     uint64_t instr_shared_max;   /* largest single transfer we sent */
     uint64_t instr_recv_items;   /* total work items received from other ranks */
     uint64_t instr_recv_evt;     /* number of transfers we received (count > 0) */
+    size_t   instr_sendbuf_max;  /* most bytes held at once by in-flight sends */
 } CIRCLE_state_st;
 
 /* given the rank of the calling process, the number of ranks in the job,

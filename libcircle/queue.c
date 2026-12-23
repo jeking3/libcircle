@@ -39,6 +39,11 @@ CIRCLE_internal_queue_t* CIRCLE_internal_queue_init(void)
     qp->count = 0;
     qp->head  = 0;
 
+    /* high water marks, see CIRCLE_internal_queue_mark */
+    qp->max_count = 0;
+    qp->max_bytes = 0;
+    qp->max_alloc = 0;
+
     /* String pointer array */
     qp->strings = (uintptr_t*) malloc(sizeof(uintptr_t) * \
                                       str_count);
@@ -48,6 +53,9 @@ CIRCLE_internal_queue_t* CIRCLE_internal_queue_init(void)
         CIRCLE_internal_queue_free(qp);
         return (CIRCLE_internal_queue_t*) NULL;
     }
+
+    /* count what we start with, so the mark covers the initial pool */
+    CIRCLE_internal_queue_mark(qp);
 
     return qp;
 }
@@ -173,6 +181,42 @@ int8_t CIRCLE_internal_queue_extend(CIRCLE_internal_queue_t* qp, size_t new_size
 }
 
 /**
+ * Record the queue's high water marks.
+ *
+ * Called wherever the queue grows: pushing an item, and receiving work
+ * from a peer, which fills the queue in place rather than pushing.  The
+ * marks cost three compares and are always maintained, since a run that
+ * wanted them would otherwise have to be repeated; CIRCLE_INSTRUMENT
+ * only decides whether they are reported.
+ *
+ * max_bytes is the string pool in use, which is not the same as the
+ * bytes of the strings currently queued: handing work to a peer drops
+ * the count but does not rewind the pool, so the pool comes back only
+ * on a pop.  A large gap between max_bytes and max_count times the
+ * average item is that effect.
+ *
+ * @param qp the queue structure to record.
+ */
+void CIRCLE_internal_queue_mark(CIRCLE_internal_queue_t* qp)
+{
+    size_t alloc = qp->bytes + ((size_t)qp->str_count * sizeof(uintptr_t));
+
+    if(qp->count > qp->max_count) {
+        qp->max_count = qp->count;
+    }
+
+    if((size_t)qp->head > qp->max_bytes) {
+        qp->max_bytes = (size_t)qp->head;
+    }
+
+    if(alloc > qp->max_alloc) {
+        qp->max_alloc = alloc;
+    }
+
+    return;
+}
+
+/**
  * Push the specified string onto the queue structure.
  *
  * @param qp the queue structure to push the value onto.
@@ -235,6 +279,9 @@ int8_t CIRCLE_internal_queue_push(CIRCLE_internal_queue_t* qp, char* str)
 
     /* Make the head point to the next available memory */
     qp->count++;
+
+    /* record how far the queue has grown */
+    CIRCLE_internal_queue_mark(qp);
 
     return 0;
 }

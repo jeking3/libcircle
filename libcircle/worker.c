@@ -171,6 +171,8 @@ static void CIRCLE_init_local_state(MPI_Comm comm, CIRCLE_state_st* local_state)
     local_state->send_capacity = 0;
     local_state->send_reqs     = NULL;
     local_state->send_bufs     = NULL;
+    local_state->send_sizes    = NULL;
+    local_state->send_bytes    = 0;
 
     /* determine whether we are using tree-based or circle-based
      * termination detection */
@@ -286,6 +288,18 @@ static void CIRCLE_finalize_local_state(CIRCLE_state_st* local_state)
  * doing work to service steal requests). The shared and recv counters are
  * lifetime totals; diff consecutive lines for per-interval values.
  *
+ * The qmax_* and sendbuf_max fields are lifetime high water marks of what
+ * the queue cost this rank, for sizing a job's memory:
+ *   qmax_items   most items held on the local queue at once
+ *   qmax_bytes   most string pool bytes in use at once.  Handing work to a
+ *                peer drops the item count but does not rewind the pool, so
+ *                this can exceed what qmax_items implies
+ *   qmax_alloc   most memory the queue allocated at once, pool capacity plus
+ *                the string offset array.  This is what the rank paid
+ *   sendbuf_max  most bytes held at once by transfers still in flight, which
+ *                are copies on top of the queue
+ * Take the maximum over the FINAL lines of all ranks for the job's peak.
+ *
  * host= identifies the node this rank landed on (slurm places tasks freely,
  * so rank->node is not predictable); captured once in CIRCLE_work_loop.
  */
@@ -317,12 +331,18 @@ static void CIRCLE_instr_emit(CIRCLE_state_st* st, int final)
             " processed=%" PRId32 " delta=%" PRId32 " rate=%.0f/s"
             " req=%" PRIu32 " nowork=%" PRIu32
             " shared_items=%" PRIu64 " shared_evt=%" PRIu64 " shared_max=%" PRIu64
-            " recv_items=%" PRIu64 " recv_evt=%" PRIu64 " cbfrac=%.2f\n",
+            " recv_items=%" PRIu64 " recv_evt=%" PRIu64 " cbfrac=%.2f"
+            " qmax_items=%" PRId32 " qmax_bytes=%" PRIu64
+            " qmax_alloc=%" PRIu64 " sendbuf_max=%" PRIu64 "\n",
             ts, final ? " FINAL" : "", st->rank, CIRCLE_instr_host, qdepth,
             st->local_objects_processed, delta, rate,
             st->local_work_requested, st->local_no_work_received,
             st->instr_shared_items, st->instr_shared_evt, st->instr_shared_max,
-            st->instr_recv_items, st->instr_recv_evt, cbfrac);
+            st->instr_recv_items, st->instr_recv_evt, cbfrac,
+            CIRCLE_INPUT_ST.queue->max_count,
+            (uint64_t) CIRCLE_INPUT_ST.queue->max_bytes,
+            (uint64_t) CIRCLE_INPUT_ST.queue->max_alloc,
+            (uint64_t) st->instr_sendbuf_max);
     fflush(stdout);
 
     /* start a fresh interval; shared and recv counters stay cumulative */
@@ -348,6 +368,7 @@ static void CIRCLE_work_loop(CIRCLE_state_st* sptr, CIRCLE_handle* q_handle)
         sptr->instr_shared_max   = 0;
         sptr->instr_recv_items   = 0;
         sptr->instr_recv_evt     = 0;
+        sptr->instr_sendbuf_max  = 0;
         if(gethostname(CIRCLE_instr_host, sizeof(CIRCLE_instr_host)) != 0) {
             CIRCLE_instr_host[0] = '\0';
         }

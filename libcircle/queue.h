@@ -15,6 +15,12 @@ typedef struct CIRCLE_internal_queue_t {
     uintptr_t* strings; /* The string data */
     int32_t str_count;  /* The maximum number of strings the queue can hold */
     int32_t count;      /* The number of actively queued strings */
+
+    /* High water marks, reported by CIRCLE_INSTRUMENT.  These only ever
+     * grow, so they survive the queue draining between samples. */
+    int32_t max_count;  /* most strings held at once */
+    size_t max_bytes;   /* most string pool bytes in use at once */
+    size_t max_alloc;   /* most memory the queue has held at once */
 } CIRCLE_internal_queue_t;
 
 CIRCLE_internal_queue_t* CIRCLE_internal_queue_init(void);
@@ -22,6 +28,7 @@ int8_t CIRCLE_internal_queue_free(CIRCLE_internal_queue_t* qp);
 
 int8_t CIRCLE_internal_queue_push(CIRCLE_internal_queue_t* qp, char* str);
 int8_t CIRCLE_internal_queue_pop(CIRCLE_internal_queue_t* qp, char* str);
+void CIRCLE_internal_queue_mark(CIRCLE_internal_queue_t* qp);
 
 void CIRCLE_internal_queue_dump(CIRCLE_internal_queue_t* qp);
 void CIRCLE_internal_queue_print(CIRCLE_internal_queue_t* qp);
