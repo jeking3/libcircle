@@ -1367,7 +1367,7 @@ static int32_t CIRCLE_work_receive(
     qp->count = count;
 
     /* instrumentation: record work we received from another rank */
-    if(st->instr_interval > 0) {
+    if(st->instr_enabled) {
         st->instr_recv_items += (uint64_t) count;
         st->instr_recv_evt++;
     }
@@ -1520,6 +1520,13 @@ void CIRCLE_send_no_work(CIRCLE_state_st* st, int dest)
     no_work[0] = (CIRCLE_ABORT_FLAG) ? PAYLOAD_ABORT : 0;
     no_work[1] = 0;
 
+    /* instrumentation: a peer asked us for work and we had none to give.
+     * Compared against instr_req_recv this is how often this rank was a
+     * dead end for the ranks trying to steal from it. */
+    if(st->instr_enabled) {
+        st->instr_nowork_sent++;
+    }
+
     MPI_Request req;
     MPI_Isend(no_work, 1, MPI_INT, dest,
               CIRCLE_TAG_WORK_REPLY, st->comm, &req);
@@ -1643,7 +1650,7 @@ static int CIRCLE_send_work(CIRCLE_internal_queue_t* qp, CIRCLE_state_st* st, \
     st->work_outstanding++;
 
     /* instrumentation: record work we handed off to another rank */
-    if(st->instr_interval > 0) {
+    if(st->instr_enabled) {
         st->instr_shared_items += (uint64_t) count;
         st->instr_shared_evt++;
         if((uint64_t) count > st->instr_shared_max) {
@@ -1786,6 +1793,11 @@ void CIRCLE_workreq_check(CIRCLE_internal_queue_t* qp, CIRCLE_state_st* st, int 
         LOG(CIRCLE_LOG_DBG, "Received work request from %d", rank);
         requestors[rcount] = rank;
         rcount++;
+
+        /* instrumentation: demand other ranks placed on us */
+        if(st->instr_enabled) {
+            st->instr_req_recv++;
+        }
     }
 
     /* If we didn't receive any work request, no need to continue */
@@ -1802,6 +1814,13 @@ void CIRCLE_workreq_check(CIRCLE_internal_queue_t* qp, CIRCLE_state_st* st, int 
     if(send_backlog) {
         LOG(CIRCLE_LOG_DBG,
             "Deferring work transfer, %d sends outstanding.", st->send_count);
+
+        /* instrumentation: this rank had work and requestors for it, and
+         * refused anyway to keep its send buffers bounded.  A job that
+         * looks starved while one rank holds a deep queue shows up here */
+        if(st->instr_enabled) {
+            st->instr_backlog_defer++;
+        }
     }
 
     /* send work to requestors */

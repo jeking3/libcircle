@@ -21,6 +21,25 @@ typedef struct CIRCLE_internal_queue_t {
     int32_t max_count;  /* most strings held at once */
     size_t max_bytes;   /* most string pool bytes in use at once */
     size_t max_alloc;   /* most memory the queue has held at once */
+
+    /* Lifetime counters, reported by CIRCLE_INSTRUMENT.  Like the marks
+     * above they are always maintained, since a run that wanted them
+     * would otherwise have to be repeated.
+     *
+     * pushes counts only work this rank generated itself; work arriving
+     * from a peer is written into the queue in place rather than pushed,
+     * and is counted by the state's recv_items instead.  The two together
+     * account for everything that ever entered this queue.
+     *
+     * The extend counts are why the queue costs what it does: each one is
+     * a realloc that grows the pool or the offset array and never gives
+     * the memory back, so a rank whose alloc is far above what it holds
+     * got there through these. */
+    uint64_t pushes;        /* items pushed by the local create/process callback */
+    uint64_t pops;          /* items handed to the local process callback */
+    uint64_t pool_extends;  /* times the string pool was grown */
+    uint64_t slot_extends;  /* times the string offset array was grown */
+    size_t item_bytes_max;  /* longest item ever pushed, including its nul */
 } CIRCLE_internal_queue_t;
 
 CIRCLE_internal_queue_t* CIRCLE_internal_queue_init(void);

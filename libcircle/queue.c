@@ -44,6 +44,13 @@ CIRCLE_internal_queue_t* CIRCLE_internal_queue_init(void)
     qp->max_bytes = 0;
     qp->max_alloc = 0;
 
+    /* lifetime counters */
+    qp->pushes         = 0;
+    qp->pops           = 0;
+    qp->pool_extends   = 0;
+    qp->slot_extends   = 0;
+    qp->item_bytes_max = 0;
+
     /* String pointer array */
     qp->strings = (uintptr_t*) malloc(sizeof(uintptr_t) * \
                                       str_count);
@@ -150,6 +157,8 @@ int8_t CIRCLE_internal_queue_str_extend(CIRCLE_internal_queue_t* qp, \
         return -1;
     }
 
+    qp->slot_extends++;
+
     return 0;
 }
 
@@ -177,6 +186,7 @@ int8_t CIRCLE_internal_queue_extend(CIRCLE_internal_queue_t* qp, size_t new_size
     }
 
     qp->bytes = current;
+    qp->pool_extends++;
     return 0;
 }
 
@@ -280,6 +290,15 @@ int8_t CIRCLE_internal_queue_push(CIRCLE_internal_queue_t* qp, char* str)
     /* Make the head point to the next available memory */
     qp->count++;
 
+    /* record what this rank generated for itself, and how big the
+     * biggest item has been: a pool far larger than count times the
+     * average item is either this or work handed to a peer */
+    qp->pushes++;
+
+    if(real_len > qp->item_bytes_max) {
+        qp->item_bytes_max = real_len;
+    }
+
     /* record how far the queue has grown */
     CIRCLE_internal_queue_mark(qp);
 
@@ -317,6 +336,7 @@ int8_t CIRCLE_internal_queue_pop(CIRCLE_internal_queue_t* qp, char* str)
     strcpy(str, qp->base + current);
     qp->head = current;
     qp->count--;
+    qp->pops++;
 
     return 0;
 }
